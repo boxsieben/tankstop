@@ -57,25 +57,19 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 <p class="sub">Cheapest fuel on your way. One tap adds it as a stop in Google Maps.</p>
 
 <section class="card">
- <label class="t">Where are you going?</label>
+ <label class="t" for="from">1. From</label>
+ <input id="from" placeholder="My current location" autocomplete="off">
+ <p class="small" style="margin:4px 0 14px">Leave empty to use where you are now.</p>
+ <label class="t">2. To</label>
  <div class="chips" id="chips"></div>
- <input id="dest" placeholder="Or type an address / town" autocomplete="off">
- <button class="link" id="saveFav" type="button">Save as favourite</button>
- <div class="row">
-  <div><label for="fuel">Fuel</label>
-   <select id="fuel"><option value="e10">E10</option><option value="e5">Super E5</option><option value="diesel">Diesel</option></select></div>
-  <div><label for="ahead">Look ahead</label>
-   <select id="ahead"><option value="30">30 km</option><option value="60" selected>60 km</option><option value="100">100 km</option><option value="150">150 km</option></select></div>
+ <input id="dest" placeholder="Or type another address / town" autocomplete="off">
+ <button class="link" id="saveFav" type="button">Save typed place as button</button>
+ <div class="row two">
+  <div><label for="litres">3. Litres to fill</label><input id="litres" type="number" inputmode="decimal" min="5" max="100" step="1" value="32"></div>
   <div><label for="maxd">Max detour</label>
    <select id="maxd"><option value="3">3 min</option><option value="5" selected>5 min</option><option value="10">10 min</option><option value="999">Any</option></select></div>
  </div>
- <div class="row two">
-  <div><label for="litres">Litres to fill</label><input id="litres" type="number" inputmode="decimal" min="5" max="100" step="1" value="40"></div>
-  <div><label for="cons">Car uses (L/100 km)</label><input id="cons" type="number" inputmode="decimal" min="2" max="20" step="0.1" value="6"></div>
- </div>
- <label class="t" for="from" style="margin-top:12px">Start</label>
- <input id="from" placeholder="Empty = my current location" autocomplete="off">
- <button class="go" id="go" type="button">Find cheapest fuel</button>
+ <button class="go" id="go" type="button">Find best fuel stop</button>
 </section>
 
 <div id="status" role="status"></div>
@@ -83,8 +77,15 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 
 <section class="card">
  <details id="setup">
-  <summary>Settings: API key</summary>
-  <p class="small">Your personal Tankerkönig key. It is saved only in this browser on this device, never in the page itself.</p>
+  <summary>Settings (car, fuel, API key)</summary>
+  <div class="row">
+   <div><label for="fuel">Fuel</label>
+    <select id="fuel"><option value="e10">E10</option><option value="e5">Super E5</option><option value="diesel">Diesel</option></select></div>
+   <div><label for="cons">Car uses (L/100 km)</label><input id="cons" type="number" inputmode="decimal" min="2" max="20" step="0.1" value="6"></div>
+   <div><label for="ahead">Search along</label>
+    <select id="ahead"><option value="150" selected>Whole trip (up to 150 km)</option><option value="30">Next 30 km</option><option value="60">Next 60 km</option><option value="100">Next 100 km</option></select></div>
+  </div>
+  <p class="small" style="margin-top:14px">Tankerkönig API key. It is saved only in this browser on this device, never in the page itself.</p>
   <input id="key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false">
   <button class="link" id="saveKey" type="button">Save key</button>
  </details>
@@ -97,6 +98,7 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 const $=id=>document.getElementById(id);
 const PRESETS=[
  {name:"FAWF Trippstadt",q:"Hauptstraße 16, 67705 Trippstadt",lat:49.3593,lng:7.7727,fixed:true},
+ {name:"Kaiserslautern",q:"Kaiserslautern",lat:49.4447,lng:7.7690,fixed:true},
  {name:"Berlin Friedrichshain",q:"10247 Berlin",lat:52.5145,lng:13.4605,fixed:true}
 ];
 const NEAR={name:"Just near me",near:true};
@@ -128,7 +130,7 @@ $("saveFav").addEventListener("click",async()=>{
 });
 $("fuel").value=store.get("ts_fuel","e10");
 $("fuel").addEventListener("change",()=>store.set("ts_fuel",$("fuel").value));
-for(const id of ["litres","cons"]){$(id).value=store.get("ts_"+id,$(id).value);$(id).addEventListener("change",()=>store.set("ts_"+id,$(id).value))}
+for(const id of ["litres","cons","ahead","maxd"]){$(id).value=store.get("ts_"+id,$(id).value);$(id).addEventListener("change",()=>store.set("ts_"+id,$(id).value))}
 const num=(id,d)=>{const v=parseFloat(String($(id).value).replace(",","."));return isFinite(v)&&v>0?v:d};
 const eur=v=>v.toFixed(2).replace(".",",")+" €";
 // real cost = fuel bought + fuel burnt on the extra kilometres
@@ -227,6 +229,7 @@ $("go").addEventListener("click",async()=>{
   const C=r.routes[0].geometry.coordinates,kx=KX(o.lat);
   const cum=[0];for(let i=1;i<C.length;i++)cum[i]=cum[i-1]+Math.hypot((C[i][0]-C[i-1][0])*kx,(C[i][1]-C[i-1][1])*KY);
   const total=cum[cum.length-1],limit=Math.min(ahead,total);
+  if(total<1)throw new Error("Start and destination are the same place. Choose where you are going under “2. To”.");
   // sample points every 8 km along the route
   const pts=[];let next=0;
   for(let i=0;i<C.length&&next<=limit;i++){if(cum[i]>=next){pts.push(C[i]);next+=8}}
@@ -258,7 +261,7 @@ $("go").addEventListener("click",async()=>{
   const ok=top.filter(s=>s.detour==null||s.detour<=maxd);
   const show=addCost(ok.length?ok:top).slice(0,8);
   render(show,d.q||(d.lat+","+d.lng),maxd);
-  status(ok.length?`Best total cost for ${$("fuel").selectedOptions[0].text} in the next ${Math.round(limit)} km, max ${maxd>100?"any":maxd+" min"} detour.`
+  status(ok.length?`Best total cost for ${$("fuel").selectedOptions[0].text} ${limit>=total-1?"along the whole trip ("+Math.round(total)+" km)":"in the next "+Math.round(limit)+" km"}, max ${maxd>100?"any":maxd+" min"} detour.`
    :`Nothing within ${maxd} min detour. Showing the cheapest anyway.`,!ok.length);
  }catch(err){status(err.message||"Something went wrong.",1)}
  finally{$("go").disabled=false}
