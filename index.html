@@ -45,7 +45,9 @@ input,select{width:100%;font:16px Barlow,sans-serif;padding:10px 12px;min-height
 details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
 .small{font-size:13px;color:var(--mute)}
 .best{outline:3px solid var(--acc)}
-@media(max-width:420px){.row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.row>div:last-child{grid-column:1/-1}}
+.row.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.total{grid-column:1/-1;font-size:15px;margin-top:6px}
+@media(max-width:420px){.row:not(.two){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.row:not(.two)>div:last-child{grid-column:1/-1}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -66,6 +68,10 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
    <select id="ahead"><option value="30">30 km</option><option value="60" selected>60 km</option><option value="100">100 km</option><option value="150">150 km</option></select></div>
   <div><label for="maxd">Max detour</label>
    <select id="maxd"><option value="3">3 min</option><option value="5" selected>5 min</option><option value="10">10 min</option><option value="999">Any</option></select></div>
+ </div>
+ <div class="row two">
+  <div><label for="litres">Litres to fill</label><input id="litres" type="number" inputmode="decimal" min="5" max="100" step="1" value="40"></div>
+  <div><label for="cons">Car uses (L/100 km)</label><input id="cons" type="number" inputmode="decimal" min="2" max="20" step="0.1" value="6"></div>
  </div>
  <label class="t" for="from" style="margin-top:12px">Start</label>
  <input id="from" placeholder="Empty = my current location" autocomplete="off">
@@ -122,6 +128,15 @@ $("saveFav").addEventListener("click",async()=>{
 });
 $("fuel").value=store.get("ts_fuel","e10");
 $("fuel").addEventListener("change",()=>store.set("ts_fuel",$("fuel").value));
+for(const id of ["litres","cons"]){$(id).value=store.get("ts_"+id,$(id).value);$(id).addEventListener("change",()=>store.set("ts_"+id,$(id).value))}
+const num=(id,d)=>{const v=parseFloat(String($(id).value).replace(",","."));return isFinite(v)&&v>0?v:d};
+const eur=v=>v.toFixed(2).replace(".",",")+" €";
+// real cost = fuel bought + fuel burnt on the extra kilometres
+function addCost(list){
+ const L=num("litres",40),C=num("cons",6);
+ for(const s of list){s.extraKm=s.detourKm??0;s.cost=s.price*L+s.extraKm*C/100*s.price}
+ list.sort((a,b)=>a.cost-b.cost);return list;
+}
 $("key").value=store.get("ts_key","");
 if(!$("key").value)$("setup").open=true;
 $("saveKey").addEventListener("click",()=>{store.set("ts_key",$("key").value.trim());status("Key saved on this device.")});
@@ -165,8 +180,14 @@ function onlyStation(s){const u=new URL("https://www.google.com/maps/dir/");u.se
 function render(list,destQ,maxd){
  if(!list.length){$("list").innerHTML="";return}
  const min=Math.min(...list.map(s=>s.price));
+ const L=num("litres",40),top=list[0];
+ const onWay=list.filter(s=>s.detour!=null&&s.detour<=1).sort((a,b)=>a.cost-b.cost)[0];
  $("list").innerHTML=list.map((s,i)=>{
-  const det=s.detour==null?"":s.detour<=1?'<span class="tag good">On the way</span>':`<span class="tag ${s.detour>maxd?"warn":""}">+${Math.round(s.detour)} min detour</span>`;
+  let total;
+  if(i===0){total=`<b>Best total: ${eur(s.cost)}</b> for ${L} L`+(s.extraKm>0.05?` (incl. ${eur(s.cost-s.price*L)} for ${s.extraKm.toFixed(1).replace(".",",")} km extra)`:"");
+   if(onWay&&onWay!==s&&onWay.cost-s.cost>=0.01)total+=` · saves <b>${eur(onWay.cost-s.cost)}</b> vs. the best station on your way`;}
+  else total=`Total ${eur(s.cost)} · <b>${eur(s.cost-top.cost)} more</b> than the best`;
+  const det=s.detour==null?(s.along!=null?'<span class="tag">Detour unknown</span>':""):s.detour<=1?'<span class="tag good">On the way</span>':`<span class="tag ${s.detour>maxd?"warn":""}">+${Math.round(s.detour)} min detour</span>`;
   const ahead=s.along!=null?`<span class="tag">${Math.round(s.along)} km ahead</span>`:`<span class="tag">${s.dist.toFixed(1).replace(".",",")} km away</span>`;
   const cheaper=s.price>min?`<span class="tag">+${Math.round((s.price-min)*100)} ct/L</span>`:'<span class="tag good">Cheapest</span>';
   return `<article class="card st${i===0?" best":""}">
@@ -174,6 +195,7 @@ function render(list,destQ,maxd){
    <div><div class="nm">${esc(s.brand||s.name)}</div>
     <div class="ad">${esc(s.street)} ${esc(s.houseNumber||"")}, ${esc(s.place)}</div>
     <div class="meta">${cheaper}${det}${ahead}</div></div>
+   <div class="total">${total}</div>
    <div class="btns"><a class="nav" href="${esc(mapsLink(destQ,s))}" target="_blank" rel="noopener">${destQ?"Go via this station":"Navigate here"}</a>
     ${destQ?`<a class="alt" href="${esc(onlyStation(s))}" target="_blank" rel="noopener">Only here</a>`:""}</div>
   </article>`}).join("");
@@ -192,9 +214,11 @@ $("go").addEventListener("click",async()=>{
   const preset=allChips()[chosen];
   if(!typed&&preset.near){
    status("Loading prices near you…");
-   const st=(await prices(o.lat,o.lng,5,fuel,key)).slice(0,10);
+   const st=(await prices(o.lat,o.lng,5,fuel,key)).slice(0,15);
    if(!st.length)throw new Error("No open stations with a price within 5 km.");
-   render(st,null,maxd);status(`${st.length} stations within 5 km, cheapest first.`);return;
+   // there and back again, roughly 1.3x straight-line distance by road
+   st.forEach(s=>{s.detourKm=2*1.3*s.dist});
+   render(addCost(st).slice(0,8),null,maxd);status(`Stations within 5 km, best total cost first (incl. driving there and back).`);return;
   }
   const d=typed?{...(await geocode(typed)),q:typed}:preset;
   status("Planning the route…");
@@ -223,17 +247,18 @@ $("go").addEventListener("click",async()=>{
   }
   if(!cand.length)throw new Error("No open stations with a price along this part of the route. Try looking further ahead.");
   cand.sort((a,b)=>a.price-b.price);
-  const top=cand.slice(0,12);
+  const top=cand.slice(0,15);
   status("Checking detours…");
   const coords=[o,d,...top].map(p=>p.lng+","+p.lat).join(";");
   const idx=top.map((_,i)=>i+2).join(";");
-  const t=await getJSON(`https://router.project-osrm.org/table/v1/driving/${coords}?sources=0;${idx}&destinations=1;${idx}`);
-  if(t.code==="Ok"){const D=t.durations,direct=D[0][0];
-   top.forEach((s,k)=>{const a=D[0][k+1],b=D[k+1][0];if(a!=null&&b!=null)s.detour=Math.max(0,(a+b-direct)/60)});}
+  const t=await getJSON(`https://router.project-osrm.org/table/v1/driving/${coords}?sources=0;${idx}&destinations=1;${idx}&annotations=duration,distance`);
+  if(t.code==="Ok"){const D=t.durations,M=t.distances;
+   top.forEach((s,k)=>{const a=D[0][k+1],b=D[k+1][0];if(a!=null&&b!=null)s.detour=Math.max(0,(a+b-D[0][0])/60);
+    if(M){const x=M[0][k+1],y=M[k+1][0];if(x!=null&&y!=null)s.detourKm=Math.max(0,(x+y-M[0][0])/1000)}});}
   const ok=top.filter(s=>s.detour==null||s.detour<=maxd);
-  const show=(ok.length?ok:top).slice(0,8);
+  const show=addCost(ok.length?ok:top).slice(0,8);
   render(show,d.q||(d.lat+","+d.lng),maxd);
-  status(ok.length?`Cheapest ${$("fuel").selectedOptions[0].text} in the next ${Math.round(limit)} km, max ${maxd>100?"any":maxd+" min"} detour.`
+  status(ok.length?`Best total cost for ${$("fuel").selectedOptions[0].text} in the next ${Math.round(limit)} km, max ${maxd>100?"any":maxd+" min"} detour.`
    :`Nothing within ${maxd} min detour. Showing the cheapest anyway.`,!ok.length);
  }catch(err){status(err.message||"Something went wrong.",1)}
  finally{$("go").disabled=false}
